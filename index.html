@@ -1,0 +1,217 @@
+<!doctype html>
+
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Air Drawing — Hand Tracking (HTML/CSS/JS)</title>
+  <style>
+    :root{--bg:#0b0f14;--panel:#0f172a;--muted:#94a3b8;--text:#e5e7eb;--brand:#22d3ee;--ring:#22d3ee44}
+    *{box-sizing:border-box}
+    body{margin:0;background:linear-gradient(120deg,#0b0f14,#0a1320 60%,#081a2a);color:var(--text);font-family:Inter,system-ui,Segoe UI,Roboto,Arial,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+    header{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.75rem 1rem;background:rgba(15,23,42,.9);backdrop-filter:blur(8px);border-bottom:1px solid rgba(255,255,255,.06)}
+    header .title{font-weight:700;letter-spacing:.3px}
+    header .hint{font-size:.9rem;color:var(--muted)}.toolbar{display:flex;flex-wrap:wrap;gap:.5rem;padding:.75rem;border-bottom:1px solid rgba(255,255,255,.06);background:rgba(2,6,23,.6)}
+.swatch{width:28px;height:28px;border-radius:8px;border:2px solid rgba(255,255,255,.35);cursor:pointer}
+.swatch.active{outline:3px solid var(--ring)}
+.btn{cursor:pointer;user-select:none;border:1px solid rgba(255,255,255,.12);background:#0b1220;color:var(--text);padding:.5rem .8rem;border-radius:10px;font-size:.9rem}
+.btn:hover{border-color:rgba(255,255,255,.35)}
+.range{accent-color:#7dd3fc}
+.spacer{flex:1}
+.status{font-size:.9rem;color:#c7d2fe;display:flex;gap:.75rem;align-items:center}
+.dot{width:10px;height:10px;border-radius:999px;background:#ef4444;display:inline-block}
+.dot.on{background:#22c55e}
+
+.stage{position:relative;flex:1;min-height:60vh}
+#video,#overlay,#paint{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#overlay{pointer-events:none}
+#paint{mix-blend-mode:screen}
+
+.badge{position:absolute;left:12px;bottom:12px;padding:.4rem .6rem;border-radius:10px;background:rgba(2,6,23,.65);border:1px solid rgba(255,255,255,.08);font-size:.9rem}
+
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title">🖐️ Air Drawing — Hand Tracking (Browser)</div>
+    <div class="hint">Gestures: Index↑ = draw • 4 fingers↑ = erase • Pinch (thumb+index) = toggle draw</div>
+  </header>  <div class="toolbar">
+    <div style="display:flex;gap:.5rem;align-items:center">
+      <strong>Color:</strong>
+      <div id="colors" style="display:flex;gap:.35rem"></div>
+    </div>
+    <div style="display:flex;gap:.6rem;align-items:center;margin-left:1rem">
+      <strong>Brush:</strong>
+      <input id="brush" class="range" type="range" min="2" max="32" step="1" value="8" />
+      <span id="brushVal">8px</span>
+    </div>
+    <div class="spacer"></div>
+    <button id="toggleDraw" class="btn">Start Draw (Pinch too)</button>
+    <button id="clear" class="btn">Clear</button>
+    <button id="save" class="btn">Save PNG</button>
+    <div class="status"><span>Camera:</span><span class="dot" id="camDot"></span></div>
+  </div>  <div class="stage">
+    <video id="video" playsinline></video>
+    <canvas id="overlay"></canvas>
+    <canvas id="paint"></canvas>
+    <div class="badge" id="modeBadge">Mode: Idle</div>
+  </div>  <!-- MediaPipe libs -->  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.min.js"></script>  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>  <script>
+  (()=>{
+    const video = document.getElementById('video');
+    const overlay = document.getElementById('overlay');
+    const paint = document.getElementById('paint');
+    const octx = overlay.getContext('2d');
+    const pctx = paint.getContext('2d');
+
+    const badge = document.getElementById('modeBadge');
+    const camDot = document.getElementById('camDot');
+    const toggleBtn = document.getElementById('toggleDraw');
+    const clearBtn = document.getElementById('clear');
+    const saveBtn = document.getElementById('save');
+    const brushInput = document.getElementById('brush');
+    const brushVal = document.getElementById('brushVal');
+    const colorsWrap = document.getElementById('colors');
+
+    const COLORS = ['#000000','#ffffff','#2563eb','#10b981','#f59e0b','#ef4444','#a855f7'];
+    let brushColor = COLORS[0];
+    let brushSize = parseInt(brushInput.value,10);
+    let drawing = false; // toggled by pinch or button
+    let erasing = false; // gesture based
+    let prev = null; // previous point
+
+    // setup color swatches
+    COLORS.forEach((c,i)=>{
+      const d = document.createElement('div');
+      d.className = 'swatch' + (i===0? ' active':'');
+      d.style.background = c;
+      d.title = c;
+      d.onclick = ()=>{
+        brushColor = c;
+        document.querySelectorAll('.swatch').forEach(el=>el.classList.remove('active'));
+        d.classList.add('active');
+      };
+      colorsWrap.appendChild(d);
+    });
+
+    brushInput.addEventListener('input', e=>{ brushSize = parseInt(e.target.value,10); brushVal.textContent = brushSize+"px"; });
+    toggleBtn.addEventListener('click', ()=>{ drawing=!drawing; badge.textContent = 'Mode: ' + (drawing? 'Drawing':'Idle'); toggleBtn.textContent = drawing? 'Stop Draw':'Start Draw (Pinch too)'; });
+    clearBtn.addEventListener('click', ()=>{ pctx.clearRect(0,0,paint.width,paint.height); });
+    saveBtn.addEventListener('click', ()=>{
+      const a = document.createElement('a');
+      a.download = 'air_drawing_'+Date.now()+'.png';
+      a.href = paint.toDataURL('image/png');
+      a.click();
+    });
+
+    // Resize canvases to match video stream size
+    function fitCanvases(w,h){
+      [overlay, paint].forEach(c=>{ c.width = w; c.height = h; });
+    }
+
+    // Gesture helpers
+    function fingersUp(lm, handedness){
+      // landmarks are normalized [0..1]; compare y for non-thumb, x for thumb depending on hand
+      const tip = [4,8,12,16,20];
+      const pip = [3,6,10,14,18];
+      const up = [0,0,0,0,0];
+      // Thumb: Right hand -> tip.x < pip.x ; Left -> tip.x > pip.x
+      const right = handedness === 'Right';
+      up[0] = right ? (lm[tip[0]].x < lm[pip[0]].x) : (lm[tip[0]].x > lm[pip[0]].x);
+      for(let i=1;i<5;i++) up[i] = lm[tip[i]].y < lm[pip[i]].y;
+      return up; // [thumb,index,middle,ring,pinky]
+    }
+
+    function dist(a,b){ const dx=a.x-b.x, dy=a.y-b.y; return Math.hypot(dx,dy); }
+
+    // MediaPipe Hands setup
+    const hands = new Hands({locateFile: (file)=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+
+    hands.onResults((results)=>{
+      if(!results.image) return;
+      const img = results.image; // HTMLVideoElement frame drawn by MP
+      if(overlay.width !== img.width || overlay.height !== img.height){
+        fitCanvases(img.width, img.height);
+      }
+
+      // draw camera frame to overlay as background for debug
+      octx.save();
+      octx.clearRect(0,0,overlay.width,overlay.height);
+      octx.drawImage(img, 0,0, overlay.width, overlay.height);
+
+      let ix=null, iy=null; // pixel coordinates of index tip
+      if(results.multiHandLandmarks && results.multiHandLandmarks.length){
+        const lms = results.multiHandLandmarks[0];
+        const handInfo = results.multiHandedness && results.multiHandedness[0];
+        const label = handInfo ? handInfo.label : 'Right';
+
+        // draw skeleton for reference
+        drawConnectors(octx, lms, HAND_CONNECTIONS, {color:'#60a5fa', lineWidth:2});
+        drawLandmarks(octx, lms, {color:'#93c5fd', lineWidth:1, radius:2});
+
+        const up = fingersUp(lms, label);
+        const it = lms[8]; // index tip normalized
+        ix = Math.floor(it.x * overlay.width);
+        iy = Math.floor(it.y * overlay.height);
+
+        // pinch detection (thumb tip 4 with index tip 8)
+        const pinch = dist(lms[4], lms[8]) < 0.05; // normalized distance threshold
+        if(pinch){ drawing = true; toggleBtn.textContent = 'Stop Draw'; }
+
+        // modes
+        erasing = (up.slice(1).filter(Boolean).length >= 4); // 4 fingers up (ignoring thumb)
+        const singleIndex = (up[1]===1 && up[2]===0 && up[3]===0 && up[4]===0);
+
+        // visual cursor
+        octx.beginPath();
+        octx.arc(ix, iy, erasing? 18:10, 0, Math.PI*2);
+        octx.fillStyle = erasing? '#ef4444aa' : '#22c55eaa';
+        octx.fill();
+
+        // drawing logic
+        if((drawing && singleIndex) || (drawing && !erasing && up[1])){
+          if(prev==null){ prev = {x:ix,y:iy}; }
+          pctx.strokeStyle = brushColor;
+          pctx.lineWidth = brushSize;
+          pctx.lineCap = 'round';
+          pctx.lineJoin = 'round';
+          pctx.beginPath();
+          pctx.moveTo(prev.x, prev.y);
+          pctx.lineTo(ix, iy);
+          pctx.stroke();
+          prev = {x:ix,y:iy};
+        } else if(erasing){
+          pctx.save();
+          pctx.globalCompositeOperation = 'destination-out';
+          pctx.beginPath();
+          pctx.arc(ix, iy, Math.max(brushSize*1.4, 18), 0, Math.PI*2);
+          pctx.fill();
+          pctx.restore();
+          prev = null;
+        } else {
+          prev = null;
+        }
+      } else {
+        prev = null;
+      }
+
+      // HUD updates
+      badge.textContent = 'Mode: ' + (erasing? 'Eraser' : (drawing? 'Drawing':'Idle'));
+      octx.restore();
+    });
+
+    // Start camera
+    const camera = new Camera(video, {
+      onFrame: async () => { await hands.send({image: video}); },
+      width: 1280,
+      height: 720
+    });
+
+    camera.start().then(()=>{ camDot.classList.add('on'); }).catch(err=>{
+      console.error(err);
+      badge.textContent = 'Camera blocked — allow permission and reload';
+    });
+
+  })();
+  </script></body>
+</html>
